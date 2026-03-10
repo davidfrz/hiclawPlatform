@@ -110,6 +110,21 @@ curl -X POST http://localhost:18080/api/admin/tenants/upgrade-all \
   -H "Authorization: Bearer <admin-token>"
 ```
 
+## 路线图
+
+- [ ] **HTTPS / Let's Encrypt** —— 内置 TLS 终止，自动续签证书
+- [ ] **OAuth 登录** —— 支持 GitHub / Google / 飞书 SSO
+- [ ] **租户资源配额** —— 按租户配置 CPU / 内存 / 磁盘上限
+- [ ] **用量计量与计费** —— 按租户统计 LLM Token 用量、存储、计算时长
+- [ ] **Kubernetes / Helm 部署** —— 突破单机 Docker Compose 的扩展瓶颈
+- [ ] **租户备份与恢复** —— 一键导出 / 导入租户数据（Matrix 聊天记录、文件、配置）
+- [ ] **插件市场** —— 从共享目录安装和管理 OpenClaw 技能
+- [ ] **多节点集群** —— 将租户分布到多台服务器，带调度器
+- [ ] **审计日志** —— 记录所有管理员和租户操作，满足合规需求
+- [ ] **Webhook / 事件通知** —— 将租户生命周期事件推送到飞书、Slack 或自定义端点
+- [ ] **前端国际化** —— 仪表盘完整 i18n 支持（目前 UI 仅中文）
+- [ ] **健康检查与自动恢复** —— 自动检测并重启异常的租户容器
+
 ## 参与贡献
 
 欢迎贡献！请先开一个 Issue 讨论你想做的改动。

@@ -110,6 +110,21 @@ curl -X POST http://localhost:18080/api/admin/tenants/upgrade-all \
   -H "Authorization: Bearer <admin-token>"
 ```
 
+## Roadmap
+
+- [ ] **HTTPS / Let's Encrypt** — Built-in TLS termination with auto-renewing certificates
+- [ ] **OAuth login** — GitHub / Google / Feishu SSO for tenant users
+- [ ] **Tenant resource quotas** — Configurable CPU / memory / disk limits per tenant
+- [ ] **Usage metering & billing** — Track LLM token usage, storage, compute hours per tenant
+- [ ] **Kubernetes / Helm deployment** — Scale beyond single-node Docker Compose
+- [ ] **Tenant backup & restore** — One-click export / import of tenant data (Matrix history, files, config)
+- [ ] **Plugin marketplace** — Install and manage OpenClaw skills from a shared catalog
+- [ ] **Multi-node clustering** — Distribute tenants across multiple servers with a scheduler
+- [ ] **Audit log** — Record all admin and tenant operations for compliance
+- [ ] **Webhook / event notifications** — Push tenant lifecycle events to Slack, Feishu, or custom endpoints
+- [ ] **Frontend i18n** — Full internationalization for the dashboard (currently Chinese-only UI)
+- [ ] **Health checks & auto-recovery** — Detect and restart unhealthy tenant containers automatically
+
 ## Contributing
 
 Contributions are welcome! Please open an issue first to discuss what you would like to change.
