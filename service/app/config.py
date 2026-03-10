@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-DATA_DIR = Path(os.getenv("HICLAW_DATA_DIR", "/mnt/pool/hiclaw"))
+DATA_DIR = Path(os.getenv("HICLAW_DATA_DIR", "/data"))
 # When platform runs in a container, DATA_DIR is the container-internal path (e.g. /data).
 # HOST_DATA_DIR is the real host path needed for Docker volume mounts on tenant containers.
 HOST_DATA_DIR = Path(os.getenv("HICLAW_HOST_DATA_DIR", str(DATA_DIR)))
