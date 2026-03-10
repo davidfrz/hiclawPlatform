@@ -1,0 +1,25 @@
+# Secrets
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
+# Node
+node_modules/
+web/dist/
+
+# Data
+data/
+tenants/
+
+# OS
+.DS_Store
+*.swp
+
+# IDE
+.idea/
+.vscode/
