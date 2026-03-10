@@ -14,7 +14,7 @@ services:
       HICLAW_MATRIX_DOMAIN: "${HICLAW_MATRIX_DOMAIN:-matrix.hiclaw.local:8080}"
       TZ: "Asia/Shanghai"
     volumes:
-      - /mnt/pool/hiclaw/shared:/data
+      - ${HICLAW_DATA_DIR:-./data}/shared:/data
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - hiclaw-net
@@ -30,12 +30,12 @@ services:
     environment:
       SHARED_INFRA_HOST: hiclaw-shared
       HICLAW_DATA_DIR: /data
-      HICLAW_HOST_DATA_DIR: /mnt/pool/hiclaw
+      HICLAW_HOST_DATA_DIR: ${HICLAW_DATA_DIR:-./data}
       PLATFORM_EXTERNAL_HOST: "${PLATFORM_EXTERNAL_HOST:-127.0.0.1}"
       PLATFORM_ADMIN_USER: admin
-      PLATFORM_ADMIN_PASSWORD: "${PLATFORM_ADMIN_PASSWORD:-admin123456}"
+      PLATFORM_ADMIN_PASSWORD: "${PLATFORM_ADMIN_PASSWORD}"
     volumes:
-      - /mnt/pool/hiclaw:/data
+      - ${HICLAW_DATA_DIR:-./data}:/data
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - shared-infra

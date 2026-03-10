@@ -77,7 +77,13 @@ def init_db():
     # 创建默认管理员（首次启动时）
     from app.auth import hash_password
     admin_user = os.getenv("PLATFORM_ADMIN_USER", "admin")
-    admin_pass = os.getenv("PLATFORM_ADMIN_PASSWORD", "admin123456")
+    admin_pass = os.getenv("PLATFORM_ADMIN_PASSWORD", "")
+    if not admin_pass:
+        import logging
+        logging.warning("PLATFORM_ADMIN_PASSWORD not set — skipping auto-creation of admin user. Run scripts/init.sh first.")
+        conn.close()
+        return
+
     existing = conn.execute("SELECT id, is_admin FROM users WHERE username = ?", (admin_user,)).fetchone()
     if not existing:
         hashed = hash_password(admin_pass)
