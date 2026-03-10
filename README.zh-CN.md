@@ -1,6 +1,6 @@
 # HiClaw Platform
 
-面向 [HiClaw](https://github.com/nicepkg/hiclaw) 的多租户 SaaS 编排层 —— 一条 `docker compose up` 为每个用户部署隔离的 AI 智能体团队。
+面向 [HiClaw](https://github.com/higress-group/hiclaw) 的多租户 SaaS 编排层 —— 一条 `docker compose up` 为每个用户部署隔离的 AI 智能体团队。
 
 [English](README.md)
 
@@ -41,7 +41,7 @@ HiClaw Platform 负责管理 HiClaw 租户的完整生命周期。每个租户�
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/nicepkg/hiclaw-platform.git
+git clone https://github.com/davidfrz/hiclawPlatform.git
 cd hiclaw-platform
 
 # 2. 配置

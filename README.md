@@ -1,6 +1,6 @@
 # HiClaw Platform
 
-Multi-tenant SaaS orchestration layer for [HiClaw](https://github.com/nicepkg/hiclaw) — deploy isolated AI agent teams for every user with a single `docker compose up`.
+Multi-tenant SaaS orchestration layer for [HiClaw](https://github.com/higress-group/hiclaw) — deploy isolated AI agent teams for every user with a single `docker compose up`.
 
 [中文文档](README.zh-CN.md)
 
@@ -41,7 +41,7 @@ HiClaw Platform manages the lifecycle of HiClaw tenants. Each tenant gets a full
 
 ```bash
 # 1. Clone
-git clone https://github.com/nicepkg/hiclaw-platform.git
+git clone https://github.com/davidfrz/hiclawPlatform.git
 cd hiclaw-platform
 
 # 2. Configure
