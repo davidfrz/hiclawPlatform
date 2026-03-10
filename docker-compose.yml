@@ -1,0 +1,63 @@
+services:
+  # Shared infrastructure (Tuwunel + MinIO + Higress + Element Web)
+  shared-infra:
+    image: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/hiclaw-manager:latest
+    container_name: hiclaw-shared
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HICLAW_ADMIN_USER: "${HICLAW_ADMIN_USER}"
+      HICLAW_ADMIN_PASSWORD: "${HICLAW_ADMIN_PASSWORD}"
+      HICLAW_REGISTRATION_TOKEN: "${HICLAW_REGISTRATION_TOKEN}"
+      HICLAW_LLM_PROVIDER: "openai-compat"
+      HICLAW_LLM_API_KEY: "platform-placeholder"
+      HICLAW_MATRIX_DOMAIN: "${HICLAW_MATRIX_DOMAIN:-matrix.hiclaw.local:8080}"
+      TZ: "Asia/Shanghai"
+    volumes:
+      - /mnt/pool/hiclaw/shared:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - hiclaw-net
+
+  # Platform management service (auth + tenant lifecycle)
+  platform:
+    build:
+      context: .
+      dockerfile: service/Dockerfile
+    container_name: hiclaw-platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SHARED_INFRA_HOST: hiclaw-shared
+      HICLAW_DATA_DIR: /data
+      HICLAW_HOST_DATA_DIR: /mnt/pool/hiclaw
+      PLATFORM_EXTERNAL_HOST: "${PLATFORM_EXTERNAL_HOST:-127.0.0.1}"
+      PLATFORM_ADMIN_USER: admin
+      PLATFORM_ADMIN_PASSWORD: "${PLATFORM_ADMIN_PASSWORD:-admin123456}"
+    volumes:
+      - /mnt/pool/hiclaw:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - shared-infra
+    networks:
+      - hiclaw-net
+
+  # Nginx reverse proxy (public-facing)
+  nginx:
+    image: nginx:alpine
+    container_name: hiclaw-nginx
+    restart: unless-stopped
+    ports:
+      - "18080:18080"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - platform
+      - shared-infra
+    networks:
+      - hiclaw-net
+
+networks:
+  hiclaw-net:
+    name: hiclaw-net
+    driver: bridge

@@ -1,0 +1,524 @@
+#!/bin/bash
+# start-manager-agent.sh - Initialize and start the Manager Agent
+# This is the last component to start (priority 800).
+# It waits for all dependencies, creates Matrix users, configures Higress,
+# creates symlinks for host directory access, and launches OpenClaw.
+
+source /opt/hiclaw/scripts/lib/base.sh
+
+# ============================================================
+# Set timezone from TZ env var
+# ============================================================
+if [ -n "${TZ}" ] && [ -f "/usr/share/zoneinfo/${TZ}" ]; then
+    ln -sf "/usr/share/zoneinfo/${TZ}" /etc/localtime
+    echo "${TZ}" > /etc/timezone
+    log "Timezone set to ${TZ}"
+fi
+
+MATRIX_DOMAIN="${HICLAW_MATRIX_DOMAIN:-matrix-local.hiclaw.io:8080}"
+AI_GATEWAY_DOMAIN="${HICLAW_AI_GATEWAY_DOMAIN:-aigw-local.hiclaw.io}"
+
+# ============================================================
+# Create symlink for host directory access
+# If /host-share is mounted, create a symlink using the original host's HOME path
+# ============================================================
+if [ -d "/host-share" ]; then
+    # Determine the original host's home directory path for consistent access
+    # The user can set HOST_ORIGINAL_HOME via environment variable if needed
+    ORIGINAL_HOST_HOME="${HOST_ORIGINAL_HOME:-$HOME}"
+
+    # Only create the symlink if it won't conflict with existing paths in the container
+    if [ ! -e "${ORIGINAL_HOST_HOME}" ] && [ "${ORIGINAL_HOST_HOME}" != "/" ] && [ "${ORIGINAL_HOST_HOME}" != "/root" ] && [ "${ORIGINAL_HOST_HOME}" != "/data" ] && [ "${ORIGINAL_HOST_HOME}" != "/host-share" ]; then
+        # Create parent directories if they don't exist
+        mkdir -p "$(dirname "${ORIGINAL_HOST_HOME}")"
+
+        # Create symlink from original host home path to the mounted host share
+        ln -sfn /host-share "${ORIGINAL_HOST_HOME}"
+        log "Created symlink: ${ORIGINAL_HOST_HOME} -> /host-share"
+        log "Host files now accessible at: ${ORIGINAL_HOST_HOME}/"
+    else
+        log "Skipping symlink creation to avoid conflict with existing path: ${ORIGINAL_HOST_HOME}"
+        # Create a fallback symlink with a different name
+        ln -sfn /host-share /root/host-home
+        log "Created fallback symlink: /root/host-home -> /host-share"
+    fi
+else
+    log "Host share directory (/host-share) not found, skipping symlink creation"
+fi
+
+# Add local domains to /etc/hosts so they resolve inside the container
+HOSTS_DOMAINS="${MATRIX_DOMAIN%%:*} ${HICLAW_MATRIX_CLIENT_DOMAIN:-matrix-client-local.hiclaw.io} ${AI_GATEWAY_DOMAIN} ${HICLAW_FS_DOMAIN:-fs-local.hiclaw.io}"
+if ! grep -q "${AI_GATEWAY_DOMAIN}" /etc/hosts 2>/dev/null; then
+    echo "127.0.0.1 ${HOSTS_DOMAINS}" >> /etc/hosts
+    log "Added local domains to /etc/hosts"
+fi
+
+# ============================================================
+# Auto-generate secrets if not provided via environment
+# Persisted to /data so they survive container restart
+# ============================================================
+SECRETS_FILE="/data/hiclaw-secrets.env"
+if [ -f "${SECRETS_FILE}" ]; then
+    source "${SECRETS_FILE}"
+    log "Loaded persisted secrets from ${SECRETS_FILE}"
+fi
+
+if [ -z "${HICLAW_MANAGER_GATEWAY_KEY}" ]; then
+    export HICLAW_MANAGER_GATEWAY_KEY="$(generateKey 32)"
+    log "Auto-generated HICLAW_MANAGER_GATEWAY_KEY"
+fi
+if [ -z "${HICLAW_MANAGER_PASSWORD}" ]; then
+    export HICLAW_MANAGER_PASSWORD="$(generateKey 16)"
+    log "Auto-generated HICLAW_MANAGER_PASSWORD"
+fi
+
+# Persist secrets so they survive supervisord restart
+mkdir -p /data
+cat > "${SECRETS_FILE}" <<EOF
+export HICLAW_MANAGER_GATEWAY_KEY="${HICLAW_MANAGER_GATEWAY_KEY}"
+export HICLAW_MANAGER_PASSWORD="${HICLAW_MANAGER_PASSWORD}"
+EOF
+chmod 600 "${SECRETS_FILE}"
+
+# ============================================================
+# Wait for all dependencies
+# ============================================================
+waitForService "Higress Gateway" "127.0.0.1" 8080 180
+waitForService "Higress Console" "127.0.0.1" 8001 180
+waitForService "Tuwunel" "127.0.0.1" 6167 120
+waitForHTTP "Tuwunel Matrix API" "http://127.0.0.1:6167/_tuwunel/server_version" 120
+waitForService "MinIO" "127.0.0.1" 9000 120
+
+# ============================================================
+# Initialize / upgrade Manager workspace (local only, not synced to MinIO)
+# First boot: full init via upgrade-builtins.sh
+# Subsequent boots: compare image version; upgrade only if changed
+# ============================================================
+mkdir -p /root/manager-workspace
+
+IMAGE_VERSION=$(cat /opt/hiclaw/agent/.builtin-version 2>/dev/null || echo "unknown")
+INSTALLED_VERSION=$(cat /root/manager-workspace/.builtin-version 2>/dev/null || echo "")
+
+if [ ! -f /root/manager-workspace/.initialized ]; then
+    log "First boot: initializing manager workspace..."
+    bash /opt/hiclaw/scripts/init/upgrade-builtins.sh
+    touch /root/manager-workspace/.initialized
+    log "Manager workspace initialized (version: ${IMAGE_VERSION})"
+elif [ "${IMAGE_VERSION}" != "${INSTALLED_VERSION}" ] || [ "${IMAGE_VERSION}" = "latest" ]; then
+    log "Upgrade detected: ${INSTALLED_VERSION} -> ${IMAGE_VERSION}${IMAGE_VERSION:+ (latest: always upgrade)}"
+    bash /opt/hiclaw/scripts/init/upgrade-builtins.sh
+    log "Manager workspace upgraded to version: ${IMAGE_VERSION}"
+else
+    log "Workspace up to date (version: ${IMAGE_VERSION})"
+fi
+
+# Wait for mc mirror initialization (shared + worker data in /root/hiclaw-fs/)
+log "Waiting for MinIO storage initialization..."
+while [ ! -f /root/hiclaw-fs/.initialized ]; do sleep 2; done
+log "MinIO storage initialized"
+
+# ============================================================
+# Register Matrix users via Registration API (single-step, no UIAA)
+# ============================================================
+log "Registering human admin Matrix account..."
+curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/register \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "username": "'"${HICLAW_ADMIN_USER}"'",
+        "password": "'"${HICLAW_ADMIN_PASSWORD}"'",
+        "auth": {
+            "type": "m.login.registration_token",
+            "token": "'"${HICLAW_REGISTRATION_TOKEN}"'"
+        }
+    }' > /dev/null 2>&1 || log "Admin account may already exist"
+
+log "Registering Manager Agent Matrix account..."
+curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/register \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "username": "manager",
+        "password": "'"${HICLAW_MANAGER_PASSWORD}"'",
+        "auth": {
+            "type": "m.login.registration_token",
+            "token": "'"${HICLAW_REGISTRATION_TOKEN}"'"
+        }
+    }' > /dev/null 2>&1 || log "Manager account may already exist"
+
+# Get Manager Agent's Matrix access token
+log "Obtaining Manager Matrix access token..."
+_LOGIN_RESPONSE=$(curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/login \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "type": "m.login.password",
+        "identifier": {"type": "m.id.user", "user": "manager"},
+        "password": "'"${HICLAW_MANAGER_PASSWORD}"'"
+    }' 2>&1)
+_LOGIN_EXIT=$?
+log "Matrix login HTTP exit code: ${_LOGIN_EXIT}"
+log "Matrix login response: ${_LOGIN_RESPONSE}"
+
+MANAGER_TOKEN=$(echo "${_LOGIN_RESPONSE}" | jq -r '.access_token' 2>/dev/null)
+
+if [ -z "${MANAGER_TOKEN}" ] || [ "${MANAGER_TOKEN}" = "null" ]; then
+    log "ERROR: Failed to obtain Manager Matrix token (exit=${_LOGIN_EXIT})"
+    log "ERROR: Login response was: ${_LOGIN_RESPONSE}"
+    exit 1
+fi
+log "Manager Matrix token obtained (token prefix: ${MANAGER_TOKEN:0:10}...)"
+
+# ============================================================
+# Create admin ↔ manager DM room (idempotent)
+# Ensures the admin user sees a Manager chat room on first login.
+# ============================================================
+log "Setting up admin ↔ manager DM room..."
+ADMIN_FULL_ID="@${HICLAW_ADMIN_USER}:${MATRIX_DOMAIN}"
+MANAGER_FULL_ID="@manager:${MATRIX_DOMAIN}"
+
+# Get admin access token
+_ADMIN_LOGIN=$(curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/login \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "type": "m.login.password",
+        "identifier": {"type": "m.id.user", "user": "'"${HICLAW_ADMIN_USER}"'"},
+        "password": "'"${HICLAW_ADMIN_PASSWORD}"'"
+    }' 2>/dev/null) || true
+ADMIN_TOKEN=$(echo "${_ADMIN_LOGIN}" | jq -r '.access_token // empty' 2>/dev/null)
+
+if [ -n "${ADMIN_TOKEN}" ]; then
+    # Check if a DM room with manager already exists
+    _DM_EXISTS=false
+    for _rid in $(curl -sf http://127.0.0.1:6167/_matrix/client/v3/joined_rooms \
+        -H "Authorization: Bearer ${ADMIN_TOKEN}" 2>/dev/null | jq -r '.joined_rooms[]' 2>/dev/null); do
+        _members=$(curl -sf "http://127.0.0.1:6167/_matrix/client/v3/rooms/${_rid}/members" \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" 2>/dev/null | jq -r '.chunk[].state_key' 2>/dev/null) || continue
+        if echo "${_members}" | grep -q "^${MANAGER_FULL_ID}$"; then
+            _DM_EXISTS=true
+            log "DM room with manager already exists: ${_rid}"
+            break
+        fi
+    done
+
+    if [ "${_DM_EXISTS}" = "false" ]; then
+        log "Creating DM room: ${ADMIN_FULL_ID} ↔ ${MANAGER_FULL_ID}"
+        _CREATE_RESP=$(curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/createRoom \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d '{"is_direct":true,"invite":["'"${MANAGER_FULL_ID}"'"],"preset":"trusted_private_chat"}' 2>/dev/null) || true
+        _NEW_ROOM=$(echo "${_CREATE_RESP}" | jq -r '.room_id // empty' 2>/dev/null)
+        if [ -n "${_NEW_ROOM}" ]; then
+            log "DM room created: ${_NEW_ROOM}"
+
+            # Wait for manager to auto-join (OpenClaw not started yet, so accept via manager token)
+            curl -sf -X POST "http://127.0.0.1:6167/_matrix/client/v3/join/${_NEW_ROOM}" \
+                -H "Authorization: Bearer ${MANAGER_TOKEN}" \
+                -H 'Content-Type: application/json' \
+                -d '{}' > /dev/null 2>&1 \
+                && log "Manager joined DM room" \
+                || log "WARNING: Manager could not join DM room (OpenClaw will auto-join later)"
+
+            # Send welcome message
+            _TXN="welcome-$(date +%s)"
+            _WELCOME='This is an automated message from HiClaw Platform.\n\nYou are an AI agent that manages a team of worker agents.\n\nPlease begin the onboarding conversation:\n1. Greet the admin warmly and briefly describe what you can do\n2. Use Chinese (zh) for your greeting and all subsequent communication\n3. Ask what they would like to call you and any behavior guidelines\n4. After they reply, write their preferences to ~/SOUL.md\n5. Once confirmed, run: touch ~/soul-configured\n\nThe human admin will start chatting shortly.'
+            _PAYLOAD=$(jq -nc --arg body "${_WELCOME}" '{"msgtype":"m.text","body":$body}')
+            curl -sf -X PUT "http://127.0.0.1:6167/_matrix/client/v3/rooms/${_NEW_ROOM}/send/m.room.message/${_TXN}" \
+                -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+                -H 'Content-Type: application/json' \
+                -d "${_PAYLOAD}" > /dev/null 2>&1 \
+                && log "Welcome message sent to DM room" \
+                || log "WARNING: Failed to send welcome message"
+        else
+            log "WARNING: Failed to create DM room (response: ${_CREATE_RESP})"
+        fi
+    fi
+else
+    log "WARNING: Could not login as admin for DM setup (will skip)"
+fi
+
+# ============================================================
+# Initialize Higress Console (Session Cookie auth)
+# ============================================================
+COOKIE_FILE="/tmp/higress-session-cookie"
+
+# Wait for Higress Console Java app to be fully ready (not just port open)
+# The Spring Boot app may take 10-30s after port opens to serve requests.
+# On first boot: /system/init creates admin. On restart: init returns "already initialized".
+# IMPORTANT: Always attempt /system/init first (idempotent), then login.
+log "Waiting for Higress Console to be fully ready and initializing admin..."
+INIT_DONE=false
+for i in $(seq 1 90); do
+    INIT_RESULT=$(curl -s -X POST http://127.0.0.1:8001/system/init \
+        -H 'Content-Type: application/json' \
+        -d '{"adminUser":{"name":"'"${HICLAW_ADMIN_USER}"'","password":"'"${HICLAW_ADMIN_PASSWORD}"'","displayName":"'"${HICLAW_ADMIN_USER}"'"}}' 2>/dev/null) || true
+    if echo "${INIT_RESULT}" | grep -qE '"success":true|already.?init' 2>/dev/null; then
+        INIT_DONE=true
+        break
+    fi
+    if echo "${INIT_RESULT}" | grep -q '"name"' 2>/dev/null; then
+        INIT_DONE=true
+        break
+    fi
+    sleep 2
+done
+
+if [ "${INIT_DONE}" != "true" ]; then
+    log "ERROR: Higress Console did not become ready within 180s"
+    exit 1
+fi
+log "Higress Console init done"
+
+# Login: init uses "name", login uses "username"
+log "Logging into Higress Console..."
+LOGIN_OK=false
+for i in $(seq 1 10); do
+    HTTP_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/session/login \
+        -H 'Content-Type: application/json' \
+        -c "${COOKIE_FILE}" \
+        -d '{"username":"'"${HICLAW_ADMIN_USER}"'","password":"'"${HICLAW_ADMIN_PASSWORD}"'"}' 2>/dev/null) || true
+    if { [ "${HTTP_CODE}" = "200" ] || [ "${HTTP_CODE}" = "201" ]; } && [ -f "${COOKIE_FILE}" ] && [ -s "${COOKIE_FILE}" ]; then
+        LOGIN_OK=true
+        break
+    fi
+    log "Login attempt $i (HTTP ${HTTP_CODE}), retrying in 3s..."
+    sleep 3
+done
+
+if [ "${LOGIN_OK}" != "true" ]; then
+    log "ERROR: Could not login to Higress Console after retries"
+    exit 1
+fi
+log "Higress Console login successful"
+
+# Verify cookie is valid by calling an API endpoint
+VERIFY_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/v1/consumers -b "${COOKIE_FILE}" 2>/dev/null) || true
+if [ "${VERIFY_CODE}" = "200" ]; then
+    log "Console session verified (cookie valid)"
+else
+    log "WARNING: Console session may be invalid (verify returned HTTP ${VERIFY_CODE})"
+    # Try re-login with a fresh cookie file
+    rm -f "${COOKIE_FILE}"
+    for i in $(seq 1 5); do
+        curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/session/login \
+            -H 'Content-Type: application/json' \
+            -c "${COOKIE_FILE}" \
+            -d '{"username":"'"${HICLAW_ADMIN_USER}"'","password":"'"${HICLAW_ADMIN_PASSWORD}"'"}' 2>/dev/null
+        VERIFY2=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/v1/consumers -b "${COOKIE_FILE}" 2>/dev/null) || true
+        if [ "${VERIFY2}" = "200" ]; then
+            log "Re-login successful, session verified"
+            break
+        fi
+        sleep 2
+    done
+fi
+
+export HIGRESS_COOKIE_FILE="${COOKIE_FILE}"
+
+# ============================================================
+# Configure Higress routes, consumers, MCP servers
+# ============================================================
+/opt/hiclaw/scripts/init/setup-higress.sh
+
+# ============================================================
+# Generate Manager Agent openclaw.json from template
+# ============================================================
+log "Generating Manager openclaw.json..."
+export MANAGER_MATRIX_TOKEN="${MANAGER_TOKEN}"
+export MANAGER_GATEWAY_KEY="${HICLAW_MANAGER_GATEWAY_KEY}"
+
+# Resolve model parameters based on model name
+MODEL_NAME="${HICLAW_DEFAULT_MODEL:-qwen3.5-plus}"
+case "${MODEL_NAME}" in
+    gpt-5.3-codex|gpt-5-mini|gpt-5-nano)
+        export MODEL_CONTEXT_WINDOW=400000 MODEL_MAX_TOKENS=128000 ;;
+    claude-opus-4-6)
+        export MODEL_CONTEXT_WINDOW=1000000 MODEL_MAX_TOKENS=128000 ;;
+    claude-sonnet-4-6)
+        export MODEL_CONTEXT_WINDOW=1000000 MODEL_MAX_TOKENS=64000 ;;
+    claude-haiku-4-5)
+        export MODEL_CONTEXT_WINDOW=200000 MODEL_MAX_TOKENS=64000 ;;
+    qwen3.5-plus)
+        export MODEL_CONTEXT_WINDOW=960000 MODEL_MAX_TOKENS=64000 ;;
+    deepseek-chat|deepseek-reasoner|kimi-k2.5)
+        export MODEL_CONTEXT_WINDOW=256000 MODEL_MAX_TOKENS=128000 ;;
+    glm-5|MiniMax-M2.5)
+        export MODEL_CONTEXT_WINDOW=200000 MODEL_MAX_TOKENS=128000 ;;
+    *)
+        export MODEL_CONTEXT_WINDOW=200000 MODEL_MAX_TOKENS=128000 ;;
+esac
+export MODEL_REASONING=true
+log "Model: ${MODEL_NAME} (context=${MODEL_CONTEXT_WINDOW}, maxTokens=${MODEL_MAX_TOKENS}, reasoning=${MODEL_REASONING})"
+
+if [ -f /root/manager-workspace/openclaw.json ]; then
+    log "Manager openclaw.json already exists, updating dynamic fields only (preserving user customizations)..."
+    jq --arg token "${MANAGER_TOKEN}" \
+       --arg key "${HICLAW_MANAGER_GATEWAY_KEY}" \
+       --arg model "${MODEL_NAME}" \
+       --argjson ctx "${MODEL_CONTEXT_WINDOW}" \
+       --argjson max "${MODEL_MAX_TOKENS}" \
+       '.channels.matrix.accessToken = $token | .hooks.token = $key | .models.providers["hiclaw-gateway"].apiKey = $key
+        | .models.providers["hiclaw-gateway"].models[0].id = $model
+        | .models.providers["hiclaw-gateway"].models[0].name = $model
+        | .models.providers["hiclaw-gateway"].models[0].contextWindow = $ctx
+        | .models.providers["hiclaw-gateway"].models[0].maxTokens = $max
+        | .agents.defaults.model.primary = ("hiclaw-gateway/" + $model)' \
+       /root/manager-workspace/openclaw.json > /tmp/openclaw.json.tmp && \
+        mv /tmp/openclaw.json.tmp /root/manager-workspace/openclaw.json
+    # Verify the token was written correctly
+    _written_token=$(jq -r '.channels.matrix.accessToken' /root/manager-workspace/openclaw.json 2>/dev/null)
+    if [ -z "${_written_token}" ] || [ "${_written_token}" = "null" ]; then
+        log "ERROR: Matrix token was not written correctly to openclaw.json (got: ${_written_token})"
+    else
+        log "Matrix token written to openclaw.json (prefix: ${_written_token:0:10}...)"
+    fi
+else
+    log "Manager openclaw.json not found, generating from template..."
+    envsubst < /opt/hiclaw/configs/manager-openclaw.json.tmpl > /root/manager-workspace/openclaw.json
+    _written_token=$(jq -r '.channels.matrix.accessToken' /root/manager-workspace/openclaw.json 2>/dev/null)
+    log "Matrix token written from template (prefix: ${_written_token:0:10}...)"
+fi
+
+# ============================================================
+# Inject Feishu channel if configured via environment
+# ============================================================
+if [ -n "${HICLAW_FEISHU_APP_ID}" ] && [ -n "${HICLAW_FEISHU_APP_SECRET}" ]; then
+    log "Feishu integration configured, injecting channel config..."
+    jq --arg appId "${HICLAW_FEISHU_APP_ID}" \
+       --arg appSecret "${HICLAW_FEISHU_APP_SECRET}" \
+       '.channels.feishu = {
+            "enabled": true,
+            "connectionMode": "websocket",
+            "defaultAccount": "main",
+            "dmPolicy": "open",
+            "groupPolicy": "open",
+            "groups": { "*": { "requireMention": true } },
+            "typingIndicator": true,
+            "streaming": true,
+            "accounts": {
+                "main": {
+                    "appId": $appId,
+                    "appSecret": $appSecret,
+                    "botName": "HiClaw Manager"
+                }
+            }
+        }
+        | .plugins.load.paths = (.plugins.load.paths + ["/opt/openclaw/extensions/feishu"] | unique)
+        | .plugins.entries.feishu = {"enabled": true}' \
+       /root/manager-workspace/openclaw.json > /tmp/openclaw.json.tmp && \
+        mv /tmp/openclaw.json.tmp /root/manager-workspace/openclaw.json
+    log "Feishu channel injected (appId: ${HICLAW_FEISHU_APP_ID})"
+else
+    # Remove Feishu channel if env vars are cleared (user removed config)
+    if jq -e '.channels.feishu' /root/manager-workspace/openclaw.json > /dev/null 2>&1; then
+        jq 'del(.channels.feishu)' /root/manager-workspace/openclaw.json > /tmp/openclaw.json.tmp && \
+            mv /tmp/openclaw.json.tmp /root/manager-workspace/openclaw.json
+        log "Feishu channel removed (no credentials configured)"
+    fi
+fi
+
+# ============================================================
+# Detect container runtime socket (for direct Worker creation)
+# ============================================================
+source /opt/hiclaw/scripts/lib/container-api.sh
+if container_api_available; then
+    log "Container runtime socket detected at ${CONTAINER_SOCKET} — direct Worker creation enabled"
+    export HICLAW_CONTAINER_RUNTIME="socket"
+else
+    log "No container runtime socket found — Worker creation will output install commands"
+    export HICLAW_CONTAINER_RUNTIME="none"
+fi
+
+# ============================================================
+# Recreate Worker containers as needed after Manager restart.
+# Manager IP may change on restart; Workers use ExtraHosts pointing to Manager IP,
+# so any worker whose ExtraHosts IP no longer matches must be recreated.
+# ============================================================
+if container_api_available; then
+    REGISTRY_FILE="/root/manager-workspace/workers-registry.json"
+    _manager_ip=$(container_get_manager_ip)
+    if [ -f "${REGISTRY_FILE}" ]; then
+        for _worker_name in $(jq -r '.workers | keys[]' "${REGISTRY_FILE}" 2>/dev/null); do
+            [ -z "${_worker_name}" ] && continue
+            _status=$(container_status_worker "${_worker_name}")
+            if [ "${_status}" = "running" ]; then
+                # Check if ExtraHosts IP still matches current Manager IP.
+                # If ExtraHosts is empty the worker uses real DNS — no recreate needed.
+                _inspect=$(_api GET "/containers/${WORKER_CONTAINER_PREFIX}${_worker_name}/json" 2>/dev/null)
+                _extra_hosts_len=$(echo "${_inspect}" | jq -r '.HostConfig.ExtraHosts | length' 2>/dev/null)
+                if [ -z "${_extra_hosts_len}" ] || [ "${_extra_hosts_len}" = "0" ]; then
+                    log "Worker running (no ExtraHosts, real DNS): ${_worker_name}, skipping"
+                    continue
+                fi
+                _worker_ip=$(echo "${_inspect}" | jq -r '.HostConfig.ExtraHosts[0]' 2>/dev/null | cut -d: -f2)
+                if [ "${_worker_ip}" = "${_manager_ip}" ]; then
+                    log "Worker running with current Manager IP (${_manager_ip}): ${_worker_name}, skipping"
+                    continue
+                fi
+                log "Worker running but Manager IP changed (${_worker_ip} -> ${_manager_ip}): ${_worker_name}, recreating..."
+            else
+                # Container missing or stopped — always recreate.
+                log "Worker container ${_status}: ${_worker_name}, recreating..."
+            fi
+            _creds_file="/data/worker-creds/${_worker_name}.env"
+            if [ -f "${_creds_file}" ]; then
+                source "${_creds_file}"
+                container_create_worker "${_worker_name}" "${_worker_name}" "${WORKER_MINIO_PASSWORD}" 2>&1 \
+                    && log "  Recreated worker: ${_worker_name}" \
+                    || log "  WARNING: Failed to recreate worker: ${_worker_name}"
+            else
+                log "  WARNING: No credentials found for ${_worker_name} (${_creds_file} missing), skipping"
+            fi
+        done
+    fi
+fi
+
+# ============================================================
+# Notify workers of builtin updates if upgrade happened
+# Builtin files (AGENTS.md, skills) are already synced by upgrade-builtins.sh
+# ============================================================
+if [ -f /root/manager-workspace/.upgrade-pending-worker-notify ]; then
+    log "Notifying workers about builtin updates..."
+    REGISTRY_FILE="/root/manager-workspace/workers-registry.json"
+    if [ -f "${REGISTRY_FILE}" ]; then
+        for _worker_name in $(jq -r '.workers | keys[]' "${REGISTRY_FILE}" 2>/dev/null); do
+            [ -z "${_worker_name}" ] && continue
+            _room_id=$(jq -r --arg w "${_worker_name}" '.workers[$w].room_id // empty' "${REGISTRY_FILE}" 2>/dev/null)
+            if [ -n "${_room_id}" ]; then
+                _worker_id="@${_worker_name}:${MATRIX_DOMAIN}"
+                _txn_id="upgrade-$(date +%s%N)"
+                _msg="@${_worker_name}:${MATRIX_DOMAIN} Manager upgraded builtin files (AGENTS.md, skills). Please run: hiclaw-sync"
+                curl -sf -X PUT \
+                    "http://127.0.0.1:6167/_matrix/client/v3/rooms/${_room_id}/send/m.room.message/${_txn_id}" \
+                    -H "Authorization: Bearer ${MANAGER_TOKEN}" \
+                    -H 'Content-Type: application/json' \
+                    -d "{\"msgtype\":\"m.text\",\"body\":\"${_msg}\",\"m.mentions\":{\"user_ids\":[\"${_worker_id}\"]}}" \
+                    > /dev/null 2>&1 \
+                    && log "  Notified ${_worker_name}" \
+                    || log "  WARNING: Failed to notify ${_worker_name}"
+            fi
+        done
+    fi
+    rm -f /root/manager-workspace/.upgrade-pending-worker-notify
+fi
+
+# ============================================================
+# Start OpenClaw Manager Agent
+# ============================================================
+log "Starting Manager Agent (OpenClaw)..."
+
+# HOME is already set to /root/manager-workspace via docker run -e HOME=...
+export OPENCLAW_CONFIG_PATH="/root/manager-workspace/openclaw.json"
+
+# Symlink to default OpenClaw config path so CLI commands find the config
+mkdir -p "${HOME}/.openclaw"
+ln -sf "/root/manager-workspace/openclaw.json" "${HOME}/.openclaw/openclaw.json"
+
+# Ensure host credential symlinks exist under HOME so agent CLIs find them
+if [ -d "/host-share" ]; then
+    for config_dir in .claude .gemini .qoder; do
+        [ -d "/host-share/${config_dir}" ] && ln -sfn "/host-share/${config_dir}" "${HOME}/${config_dir}"
+    done
+    [ -f "/host-share/.gitconfig" ] && ln -sf "/host-share/.gitconfig" "${HOME}/.gitconfig"
+fi
+
+log "HOME=${HOME} (manager-workspace, host-mounted)"
+cd "${HOME}"
+exec openclaw gateway run --verbose --force

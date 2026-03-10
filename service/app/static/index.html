@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HiClaw Platform</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Auth Section -->
+        <div id="auth-section" class="section">
+            <div class="logo">
+                <h1>HiClaw</h1>
+                <p class="subtitle">AI Agent Teams as a Service</p>
+            </div>
+            <div class="tabs">
+                <button class="tab active" onclick="showTab('login')">Login</button>
+                <button class="tab" onclick="showTab('register')">Register</button>
+            </div>
+            <form id="login-form" onsubmit="handleLogin(event)">
+                <input type="text" id="login-username" placeholder="Username" required>
+                <input type="password" id="login-password" placeholder="Password" required>
+                <button type="submit">Login</button>
+            </form>
+            <form id="register-form" style="display:none" onsubmit="handleRegister(event)">
+                <input type="text" id="reg-username" placeholder="Username (min 3 chars)" required>
+                <input type="email" id="reg-email" placeholder="Email (optional)">
+                <input type="password" id="reg-password" placeholder="Password (min 8 chars)" required>
+                <button type="submit">Register</button>
+            </form>
+            <div id="auth-error" class="error"></div>
+        </div>
+
+        <!-- Dashboard Section -->
+        <div id="dashboard-section" class="section" style="display:none">
+            <div class="header">
+                <h1>HiClaw Dashboard</h1>
+                <span id="current-user" class="user-badge"></span>
+                <button class="btn-secondary" onclick="logout()">Logout</button>
+            </div>
+
+            <!-- Status Card -->
+            <div class="card">
+                <h2>Agent Team Status</h2>
+                <div id="status-info">Loading...</div>
+            </div>
+
+            <!-- LLM Config Card -->
+            <div class="card">
+                <h2>LLM Configuration (BYOK)</h2>
+                <form onsubmit="saveLLM(event)">
+                    <select id="llm-provider">
+                        <option value="qwen">Qwen (Alibaba Cloud)</option>
+                        <option value="openai-compat">OpenAI Compatible</option>
+                    </select>
+                    <input type="password" id="llm-api-key" placeholder="API Key" required>
+                    <input type="text" id="llm-base-url" placeholder="Base URL (for openai-compat, e.g. https://api.openai.com/v1)">
+                    <input type="text" id="llm-model" placeholder="Model name (e.g. qwen3.5-plus, gpt-4o)">
+                    <button type="submit">Save LLM Config</button>
+                </form>
+            </div>
+
+            <!-- Actions Card -->
+            <div class="card">
+                <h2>Actions</h2>
+                <div class="actions">
+                    <button onclick="provisionTenant()" id="btn-provision">Provision Agent Team</button>
+                    <button onclick="reprovisionTenant()" id="btn-reprovision" class="btn-secondary">Reprovision (Reset Credentials)</button>
+                    <button onclick="startTenant()" id="btn-start" class="btn-success">Start</button>
+                    <button onclick="stopTenant()" id="btn-stop" class="btn-danger">Stop</button>
+                </div>
+            </div>
+
+            <!-- Connection Info Card -->
+            <div class="card" id="connection-card" style="display:none">
+                <h2>Connection Info</h2>
+                <p class="hint">Use these to connect from mobile apps (Element / FluffyChat)</p>
+                <div class="info-grid">
+                    <div class="info-item">
+                        <label>Matrix Server</label>
+                        <code id="info-matrix-server">-</code>
+                    </div>
+                    <div class="info-item">
+                        <label>Matrix Username</label>
+                        <code id="info-matrix-user">-</code>
+                    </div>
+                    <div class="info-item">
+                        <label>Matrix Password</label>
+                        <code id="info-matrix-pass">-</code>
+                    </div>
+                    <div class="info-item">
+                        <label>Element Web</label>
+                        <a id="info-element-link" href="#" target="_blank">Open Element Web</a>
+                    </div>
+                </div>
+            </div>
+
+            <div id="dashboard-message" class="message"></div>
+        </div>
+    </div>
+    <script src="/static/app.js"></script>
+</body>
+</html>

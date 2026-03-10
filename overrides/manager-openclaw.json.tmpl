@@ -1,0 +1,95 @@
+{
+  "gateway": {
+    "mode": "local",
+    "port": 18799,
+    "auth": {
+      "token": "${MANAGER_GATEWAY_KEY}"
+    },
+    "remote": {
+      "token": "${MANAGER_GATEWAY_KEY}"
+    }
+  },
+
+  "channels": {
+    "matrix": {
+      "enabled": true,
+      "homeserver": "http://127.0.0.1:6167",
+      "accessToken": "${MANAGER_MATRIX_TOKEN}",
+      "dm": {
+        "policy": "allowlist",
+        "allowFrom": [
+          "@${HICLAW_ADMIN_USER}:${HICLAW_MATRIX_DOMAIN}"
+        ]
+      },
+      "groupPolicy": "allowlist",
+      "groupAllowFrom": [
+        "@${HICLAW_ADMIN_USER}:${HICLAW_MATRIX_DOMAIN}"
+      ],
+      "groups": {
+        "*": { "allow": true, "requireMention": true }
+      }
+    }
+  },
+
+  "models": {
+    "mode": "merge",
+    "providers": {
+      "hiclaw-gateway": {
+        "baseUrl": "http://${HICLAW_AI_GATEWAY_DOMAIN}:8080/v1",
+        "apiKey": "${MANAGER_GATEWAY_KEY}",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "${HICLAW_DEFAULT_MODEL}",
+            "name": "${HICLAW_DEFAULT_MODEL}",
+            "reasoning": ${MODEL_REASONING},
+            "contextWindow": ${MODEL_CONTEXT_WINDOW},
+            "maxTokens": ${MODEL_MAX_TOKENS},
+            "input": ["text", "image"]
+          }
+        ]
+      }
+    }
+  },
+
+  "agents": {
+    "defaults": {
+      "timeoutSeconds": 1800,
+      "workspace": "~",
+      "model": {
+        "primary": "hiclaw-gateway/${HICLAW_DEFAULT_MODEL}"
+      },
+      "maxConcurrent": 8,
+      "subagents": {
+        "maxConcurrent": 16
+      },
+      "heartbeat": {
+        "every": "1h",
+        "prompt": "Read ~/HEARTBEAT.md and follow the checklist. Scan ~/hiclaw-fs/shared/tasks/*/meta.json to find tasks with status=assigned. For each, read assigned_to and room_id, then ask the Worker for progress in their Room (the human admin can see the inquiry). If a Worker confirms completion, update meta.json to status=completed with completed_at. Also scan ~/hiclaw-fs/shared/projects/*/meta.json for active projects — for each, read plan.md and check if any in-progress ([~]) tasks have stalled (no recent @mention from the assigned Worker); if stalled, @mention the Worker in the project room asking for a status update. Assess capacity vs pending tasks. Reply HEARTBEAT_OK if nothing needs attention."
+      }
+    }
+  },
+
+  "session": {
+    "dmScope": "per-channel-peer",
+    "resetByType": {
+      "dm":    { "mode": "daily", "atHour": 4 },
+      "group": { "mode": "idle",  "idleMinutes": 2880 }
+    }
+  },
+
+  "hooks": {
+    "enabled": true,
+    "token": "${MANAGER_GATEWAY_KEY}"
+  },
+
+  "plugins": {
+    "load": {
+      "paths": ["/opt/openclaw/extensions/matrix", "/opt/openclaw/extensions/feishu"]
+    },
+    "entries": {
+      "matrix": { "enabled": true },
+      "feishu": { "enabled": true }
+    }
+  }
+}
